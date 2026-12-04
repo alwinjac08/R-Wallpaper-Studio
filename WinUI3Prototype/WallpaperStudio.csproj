@@ -12,7 +12,7 @@
     <SelfContained>true</SelfContained>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\app_icon.ico</ApplicationIcon>
-    <Version>2.1.0</Version>
+    <Version>3.0.0</Version>
     <Product>R - Wallpaper Studio</Product>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

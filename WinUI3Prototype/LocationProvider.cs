@@ -15,26 +15,54 @@ internal static class LocationProvider
         string directory=WallpaperStudioShared.StudioPaths.DataDirectory;
         Directory.CreateDirectory(directory);
         string path=Path.Combine(directory,"current-location.json");
+        var providerStart=DateTimeOffset.UtcNow;
+        Geolocator? locator=null;
+        int consecutiveFailures=0;
+        bool hadUsableFix=false;
+        bool firstPoll=true;
         while(!parent.HasExited)
         {
-            object result;
+            object? result=null;
             try
             {
-                // Recreate the provider and request a new fix even in manual-default mode.
-                var locator=new Geolocator { DesiredAccuracyInMeters=50 };
-                var position=await locator.GetGeopositionAsync(TimeSpan.Zero,TimeSpan.FromSeconds(15));
+                locator??=new Geolocator { DesiredAccuracyInMeters=50 };
+                var maxAge=firstPoll?TimeSpan.FromSeconds(30):TimeSpan.FromSeconds(25);
+                var timeout=firstPoll?TimeSpan.FromSeconds(5):TimeSpan.FromSeconds(15);
+                firstPoll=false;
+                var position=await locator.GetGeopositionAsync(maxAge,timeout).AsTask().WaitAsync(TimeSpan.FromSeconds(20));
                 var point=position.Coordinate.Point.Position;
                 // A successful cached fix can precede LocationStatus changing to Ready.
-                // Validate the returned position; the engine independently enforces freshness.
-                result=new { available=LocationQuality.IsUsable(position.Coordinate,DateTimeOffset.UtcNow.AddSeconds(-30)),latitude=point.Latitude,longitude=point.Longitude,
+                // Accept stationary fixes from this worker session while LocationStatus is Ready,
+                // refreshing the report timestamp so Windows Wi-Fi caching does not drop a valid stationary location.
+                bool usableFresh=LocationQuality.IsUsable(position.Coordinate,DateTimeOffset.UtcNow.AddSeconds(-30));
+                bool usableStationary=!usableFresh && locator.LocationStatus==PositionStatus.Ready &&
+                    position.Coordinate.Timestamp>=providerStart.AddSeconds(-30) &&
+                    LocationQuality.IsUsable(position.Coordinate,DateTimeOffset.MinValue);
+                bool usable=usableFresh||usableStationary;
+                long reportTimestamp=usableStationary?DateTimeOffset.UtcNow.ToUnixTimeSeconds():position.Coordinate.Timestamp.ToUnixTimeSeconds();
+                result=new { available=usable,latitude=point.Latitude,longitude=point.Longitude,
                     accuracy=position.Coordinate.Accuracy,source=position.Coordinate.PositionSource.ToString(),
-                    timestamp=position.Coordinate.Timestamp.ToUnixTimeSeconds(),providerId=Environment.ProcessId };
+                    timestamp=reportTimestamp,providerId=Environment.ProcessId };
+                consecutiveFailures=0;
+                hadUsableFix=usable;
             }
-            catch { result=new { available=false,timestamp=DateTimeOffset.UtcNow.ToUnixTimeSeconds(),providerId=Environment.ProcessId }; }
+            catch
+            {
+                locator=null;
+                consecutiveFailures++;
+                if(!hadUsableFix || consecutiveFailures>=3 || locator?.LocationStatus is PositionStatus.Disabled or PositionStatus.NotAvailable)
+                {
+                    hadUsableFix=false;
+                    result=new { available=false,timestamp=DateTimeOffset.UtcNow.ToUnixTimeSeconds(),providerId=Environment.ProcessId };
+                }
+            }
             if(parent.HasExited)return;
-            string temp=path+"."+Environment.ProcessId+".tmp";
-            try { await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(result)); if(!parent.HasExited)File.Move(temp,path,true); }
-            finally { if(File.Exists(temp))File.Delete(temp); }
+            if(result!=null)
+            {
+                string temp=path+"."+Environment.ProcessId+".tmp";
+                try { await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(result)); if(!parent.HasExited)File.Move(temp,path,true); }
+                finally { if(File.Exists(temp))File.Delete(temp); }
+            }
             for(int i=0;i<5&&!parent.HasExited;i++)await Task.Delay(1000);
         }
     }

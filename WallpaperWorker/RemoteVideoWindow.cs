@@ -8,19 +8,31 @@ internal sealed class RemoteVideoWindow
 {
     private readonly Process process;
     private readonly string statusPath;
+    private readonly string ctrlPath;
     private bool closed;
     private DateTime lastRead;
     private VideoStatus? status;
     private sealed record VideoStatus(bool playing,bool ready,double position,string? error);
     internal int ProcessId=>process.Id;
     internal double PlaybackPosition=>Read()?.position??0;
-    public RemoteVideoWindow(string path)
+    public RemoteVideoWindow(string path,bool muted=true)
     {
         statusPath=Path.Combine(WallpaperStudioShared.StudioPaths.DataDirectory,"video-"+Guid.NewGuid().ToString("N")+".json");
+        ctrlPath=statusPath+".ctrl.json";
+        SetMuted(muted);
         var info=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"WallpaperStudio.exe"))
             { UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=AppContext.BaseDirectory };
         foreach(string arg in new[]{"--video-wallpaper",Environment.ProcessId.ToString(),path,statusPath})info.ArgumentList.Add(arg);
         process=Process.Start(info)??throw new InvalidOperationException("Unable to start video player.");
+    }
+    public void SetMuted(bool muted)
+    {
+        try
+        {
+            string tmp=ctrlPath+".tmp";
+            File.WriteAllText(tmp,JsonSerializer.Serialize(new { muted }));
+            File.Move(tmp,ctrlPath,true);
+        } catch { }
     }
     private VideoStatus? Read()
     {
@@ -37,6 +49,6 @@ internal sealed class RemoteVideoWindow
         if(closed)return;closed=true;
         try { if(!process.HasExited){process.Kill();process.WaitForExit(3000);} } catch { }
         process.Dispose();
-        try { File.Delete(statusPath);File.Delete(statusPath+".tmp"); } catch { }
+        try { File.Delete(statusPath);File.Delete(statusPath+".tmp");File.Delete(ctrlPath);File.Delete(ctrlPath+".tmp"); } catch { }
     }
 }

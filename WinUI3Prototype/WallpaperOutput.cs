@@ -11,7 +11,7 @@ namespace WallpaperStudio;
 // The tray process owns the policy; this worker owns Windows Runtime media APIs.
 internal static class WallpaperOutput
 {
-    internal sealed record Request(string desktop,string lockScreen,bool paused,bool allowVideo,int parentId,bool sessionEnding=false);
+    internal sealed record Request(string desktop,string lockScreen,bool paused,bool allowVideo,int parentId,bool sessionEnding=false,bool audioEnabled=false);
     [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     private static extern bool SystemParametersInfo(uint action,uint parameter,string value,uint flags);
     public static async Task RunAsync(int parentId)
@@ -43,12 +43,14 @@ internal static class WallpaperOutput
                         desktop=request.desktop;retryAfter=DateTime.MinValue;videoError="";
                     }
                     bool play=WallpaperMedia.IsVideo(desktop)&&request.allowVideo&&!request.paused;
+                    bool muted=!request.audioEnabled||request.sessionEnding||request.paused;
                     if(!play) { video?.Close();video=null;videoError=""; }
                     else if(video==null && DateTime.UtcNow>=retryAfter)
                     {
-                        try { video=new VideoWallpaperWindow(desktop);videoError=""; }
+                        try { video=new VideoWallpaperWindow(desktop,muted);videoError=""; }
                         catch(Exception ex) { videoError="Video wallpaper: "+ex.Message;retryAfter=DateTime.UtcNow.AddSeconds(30); }
                     }
+                    else if(video!=null) { video.SetMuted(muted); }
                     if(video?.Failure is { } failure) { videoError="Video wallpaper: "+failure;video.Close();video=null;retryAfter=DateTime.UtcNow.AddSeconds(30); }
                     if(lastLockRequest!=request.lockScreen) { lastLockRequest=request.lockScreen;lockRetryAfter=DateTime.MinValue; }
                     if(lockScreen!=request.lockScreen && (request.sessionEnding || DateTime.UtcNow>=lockRetryAfter))

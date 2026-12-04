@@ -17,8 +17,10 @@ internal sealed class VideoWallpaperWindow : Window
     internal TimeSpan PlaybackPosition=>player.PlaybackSession.Position;
     internal bool IsPlaying=>player.PlaybackSession.PlaybackState==MediaPlaybackState.Playing;
     internal bool HasRenderSurface=>surface.IsLoaded&&surface.ActualWidth>0&&surface.ActualHeight>0;
-    public VideoWallpaperWindow(string path)
+    public void SetMuted(bool muted) => player.IsMuted = muted;
+    public VideoWallpaperWindow(string path, bool muted = true)
     {
+        player.IsMuted = muted;
         Closed+=(_,_)=>{ surface?.SetMediaPlayer(null);player.Source=null;player.Dispose(); };
         try
         {

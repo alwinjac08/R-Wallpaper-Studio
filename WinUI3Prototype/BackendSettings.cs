@@ -7,6 +7,10 @@ public sealed class BackendSettings
 {
     public string Theme { get; set; }="Light";
     public string AwayWallpaper { get; set; }="";
+    public List<string> AwayWallpapers { get; set; }=[];
+    public string SelectedAwayWallpaper { get; set; }="";
+    public string AwaySelectionToken { get; set; }="";
+    public bool AwayCarouselEnabled { get; set; }
     public string LockScreenWallpaper { get; set; }="";
     public bool MatchDefaultWallpaper { get; set; }
     public bool MatchHomeScreen { get; set; }
@@ -15,6 +19,7 @@ public sealed class BackendSettings
     public string CarouselSelectionToken { get; set; }="";
     public bool CarouselEnabled { get; set; }
     public bool HideLocationWallpaper { get; set; }
+    public bool AudioEnabled { get; set; }
     public int CarouselIntervalMinutes { get; set; }=15;
     public double HomeLatitude { get; set; }
     public double HomeLongitude { get; set; }

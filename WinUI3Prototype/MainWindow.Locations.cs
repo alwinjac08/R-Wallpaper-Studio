@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
 using Windows.Devices.Geolocation;
@@ -15,6 +16,9 @@ public sealed partial class MainWindow
     private DispatcherTimer? mapMaintenance;
     private DateTimeOffset lastMapFix=DateTimeOffset.MinValue;
     private TextBlock mapStatus=null!;
+    private Button rangeButton=null!;
+    private TextBlock rangeLabel=null!;
+    private Image? rangeArrow;
     private Border mapFallback=null!;
     private LocationStore locationStore=null!;
     private readonly List<SavedLocation> savedLocations=[];
@@ -37,8 +41,16 @@ public sealed partial class MainWindow
         }
         Surface(locationsCard,0,0,980,271,Card);
         Text(locationsCard,"Saved Locations",17,17,18,semibold:true);
-        mapStatus=Text(locationsCard,"Loading map…",190,21,12,"#49454F",width:760);
+        mapStatus=Text(locationsCard,"Loading map…",190,21,12,"#49454F",width:620);
         mapStatus.TextTrimming=TextTrimming.CharacterEllipsis;
+        rangeButton=ActionButton(locationsCard,"",825,14,ShowRangeOptions,Card,"#000000",138,29,14,false);
+        AutomationProperties.SetName(rangeButton,"Range");
+        var rangeContent=new Canvas { Width=138,Height=29,IsHitTestVisible=false };
+        rangeLabel=Text(rangeContent,"Range: 150 m",10,4);
+        rangeArrow=IconAsset(rangeContent,"Arrow.png",108,2,24,24);
+        rangeArrow.RenderTransformOrigin=new Windows.Foundation.Point(0.5,0.5);
+        rangeArrow.RenderTransform=new Microsoft.UI.Xaml.Media.RotateTransform();
+        rangeButton.Content=rangeContent;
         var holder=Surface(locationsCard,17,62,946,192,Paper);
         var layers=new Grid(); mapLayers=layers;holder.Child=layers;
         mapView=new WebView2 { Width=946,Height=192,DefaultBackgroundColor=Microsoft.UI.Colors.Transparent };
@@ -46,7 +58,9 @@ public sealed partial class MainWindow
         mapFallback=new Border { Background=Brush(Paper),CornerRadius=new CornerRadius(14),Visibility=Visibility.Collapsed };
         layers.Children.Add(mapFallback);
         mapView.Loaded+=async (_,_)=>await InitializeMapAsync();
-        Place(wallpaperContent,locationsCard,17,857);
+        mapSlide=new Microsoft.UI.Xaml.Media.TranslateTransform { Y=857 };
+        locationsCard.RenderTransform=mapSlide;
+        Place(wallpaperContent,locationsCard,17,0);
         if(!verification&&!capture&&!releaseVerification)
         {
             mapMaintenance=new DispatcherTimer { Interval=TimeSpan.FromSeconds(15) };
@@ -60,6 +74,15 @@ public sealed partial class MainWindow
             };
             mapMaintenance.Start();
         }
+    }
+    private void RefreshRange()
+    {
+        if(rangeLabel!=null)rangeLabel.Text=$"Range: {document.RangeMeters} m";
+    }
+    private void ShowRangeOptions()
+    {
+        var options=new[]{50,100,150,300,500,1000}.Select(m=>(m,$"{m} m")).ToList();
+        ShowAnimatedDropdown(rangeButton,rangeArrow,138,options,document.RangeMeters,meters=> { document.RangeMeters=meters; RefreshRange(); PostLocations(false,false); });
     }
     private void RecreateMapBrowser()
     {
@@ -154,7 +177,7 @@ public sealed partial class MainWindow
         if(mapReady && !closed) mapView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message,LocationStore.JsonOptions));
     }
     private void PostLocations(bool initial=false,bool clearPending=false)=>
-        PostMap(new { type="locations",locations=savedLocations,initial,clearPending });
+        PostMap(new { type="locations",locations=savedLocations,initial,clearPending,rangeMeters=document.RangeMeters });
     private void SetPendingLocation(MapPoint point)
     {
         if(!point.IsValid || savingLocation) return;
@@ -244,10 +267,18 @@ public sealed partial class MainWindow
     }
     private void ShowCurrentLocation(BasicGeoposition point,bool center)
     {
-        if(closed || !new MapPoint(point.Latitude,point.Longitude).IsValid) return;
+        var currentPt=new MapPoint(point.Latitude,point.Longitude);
+        if(closed || !currentPt.IsValid) return;
         PostMap(new { type="current",latitude=point.Latitude,longitude=point.Longitude,center });
-        bool saved=savedLocations.Any(l=>l.Point.IsNear(new MapPoint(point.Latitude,point.Longitude)));
-        mapStatus.Text=$"{savedLocations.Count} saved · "+(saved?"Current location is saved":"Current location is not saved · Click + to add");
+        bool saved=savedLocations.Any(l=>DistanceMeters(l.Point,currentPt)<=document.RangeMeters);
+        mapStatus.Text=$"{savedLocations.Count} saved · "+(saved?"Current location is within saved range":"Current location is not saved · Click + to add");
+    }
+    private static double DistanceMeters(MapPoint a,MapPoint b)
+    {
+        double lat=(b.Latitude-a.Latitude)*Math.PI/180;
+        double lon=(b.Longitude-a.Longitude)*Math.PI/180;
+        double h=Math.Pow(Math.Sin(lat/2),2)+Math.Cos(a.Latitude*Math.PI/180)*Math.Cos(b.Latitude*Math.PI/180)*Math.Pow(Math.Sin(lon/2),2);
+        return 6371000*2*Math.Asin(Math.Sqrt(Math.Clamp(h,0,1)));
     }
     private void ShowPosition(Geoposition position,bool center)
     {

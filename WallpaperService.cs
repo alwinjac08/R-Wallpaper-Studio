@@ -18,6 +18,10 @@ namespace PrivacyWallpaperService
     {
         public string Theme { get; set; }
         public string AwayWallpaper { get; set; }
+        public List<string> AwayWallpapers { get; set; }
+        public string SelectedAwayWallpaper { get; set; }
+        public string AwaySelectionToken { get; set; }
+        public bool AwayCarouselEnabled { get; set; }
         public string LockScreenWallpaper { get; set; }
         public bool MatchDefaultWallpaper { get; set; }
         public bool MatchHomeScreen { get; set; }
@@ -26,6 +30,7 @@ namespace PrivacyWallpaperService
         public string CarouselSelectionToken { get; set; }
         public bool CarouselEnabled { get; set; }
         public bool HideLocationWallpaper { get; set; }
+        public bool AudioEnabled { get; set; }
         public int CarouselIntervalMinutes { get; set; }
         public double HomeLatitude { get; set; }
         public double HomeLongitude { get; set; }
@@ -34,6 +39,10 @@ namespace PrivacyWallpaperService
         public AppConfig()
         {
             Theme = "Light";
+            AwayWallpapers = new List<string>();
+            SelectedAwayWallpaper = "";
+            AwaySelectionToken = "";
+            AwayCarouselEnabled = false;
             HomeWallpapers = new List<string>();
             CarouselEnabled = false;
             CarouselIntervalMinutes = 15;
@@ -44,6 +53,7 @@ namespace PrivacyWallpaperService
             LockScreenWallpaper = "";
             MatchDefaultWallpaper = true;
             SelectedHomeWallpaper = "";
+            AudioEnabled = false;
         }
 
         public static AppConfig Load(string path)
@@ -64,6 +74,24 @@ namespace PrivacyWallpaperService
 
                         if (dict.ContainsKey("AwayWallpaper") && dict["AwayWallpaper"] != null)
                             cfg.AwayWallpaper = dict["AwayWallpaper"].ToString();
+
+                        if (dict.ContainsKey("AwayWallpapers") && dict["AwayWallpapers"] is ArrayList)
+                        {
+                            ArrayList awayList = (ArrayList)dict["AwayWallpapers"];
+                            foreach (object item in awayList)
+                            {
+                                if (item != null && !string.IsNullOrEmpty(item.ToString()))
+                                    cfg.AwayWallpapers.Add(item.ToString());
+                            }
+                        }
+                        if (dict.ContainsKey("SelectedAwayWallpaper") && dict["SelectedAwayWallpaper"] != null)
+                            cfg.SelectedAwayWallpaper = dict["SelectedAwayWallpaper"].ToString();
+                        else if (cfg.AwayWallpapers.Count > 0)
+                            cfg.SelectedAwayWallpaper = cfg.AwayWallpapers[0];
+                        if (dict.ContainsKey("AwaySelectionToken") && dict["AwaySelectionToken"] != null)
+                            cfg.AwaySelectionToken = dict["AwaySelectionToken"].ToString();
+                        if (dict.ContainsKey("AwayCarouselEnabled"))
+                            cfg.AwayCarouselEnabled = Convert.ToBoolean(dict["AwayCarouselEnabled"]);
 
                         if (dict.ContainsKey("LockScreenWallpaper") && dict["LockScreenWallpaper"] != null)
                             cfg.LockScreenWallpaper = dict["LockScreenWallpaper"].ToString();
@@ -100,6 +128,8 @@ namespace PrivacyWallpaperService
                             cfg.CarouselEnabled = Convert.ToBoolean(dict["CarouselEnabled"]);
                         if (dict.ContainsKey("HideLocationWallpaper"))
                             cfg.HideLocationWallpaper = Convert.ToBoolean(dict["HideLocationWallpaper"]);
+                        if (dict.ContainsKey("AudioEnabled"))
+                            cfg.AudioEnabled = Convert.ToBoolean(dict["AudioEnabled"]);
 
                         if (dict.ContainsKey("CarouselIntervalMinutes"))
                             cfg.CarouselIntervalMinutes = Convert.ToInt32(dict["CarouselIntervalMinutes"]);
@@ -110,7 +140,13 @@ namespace PrivacyWallpaperService
                         if (dict.ContainsKey("HomeLongitude"))
                             cfg.HomeLongitude = Convert.ToDouble(dict["HomeLongitude"]);
 
-                        cfg.RadiusMeters = 150.0;
+                        if (dict.ContainsKey("RadiusMeters"))
+                        {
+                            double r = Convert.ToDouble(dict["RadiusMeters"]);
+                            cfg.RadiusMeters = double.IsNaN(r) || r <= 0 ? 150.0 : Math.Max(50.0, Math.Min(5000.0, r));
+                        }
+                        else
+                            cfg.RadiusMeters = 150.0;
 
                         return cfg;
                     }
@@ -154,9 +190,9 @@ namespace PrivacyWallpaperService
         static bool isAtHome = false;
 
         static NotifyIcon trayIcon;
-        static ToolStripMenuItem menuCarouselToggle;
+        static ToolStripMenuItem menuCarouselToggle,menuAudioToggle;
         static ToolStripMenuItem menuPrivacy,menuPrevious,menuNext;
-        static string resumeWallpaper="";
+        static string resumeWallpaper="",resumeDefaultWallpaper="";
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window,int id,uint modifiers,uint key);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
@@ -167,7 +203,14 @@ namespace PrivacyWallpaperService
             public HotkeyControl() { ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.None; }
             protected override void WndProc(ref Message message)
             {
-                if(message.Msg==0x0312 && message.WParam.ToInt32()==1) { TogglePrivacy();return; }
+                if(message.Msg==0x0312)
+                {
+                    int id=message.WParam.ToInt32();
+                    if(id==1) { TogglePrivacy();return; }
+                    if(id==2) { ToggleAudio();return; }
+                    if(id==3) { StepCarousel(1);return; }
+                    if(id==4) { ClearWallpaperHistory();return; }
+                }
                 if(message.Msg==0x0011) { PrepareForSessionEnd();message.Result=new IntPtr(1);return; }
                 if(message.Msg==0x0016 && message.WParam==IntPtr.Zero && sessionEnding)
                 { sessionEnding=false;privacyMode=false;RequireFreshLocation();CheckLocationAndSetWallpaper(); }
@@ -176,10 +219,25 @@ namespace PrivacyWallpaperService
         }
         public static bool MayShowLocation(bool atHome,bool hidden,bool locked) { return atHome&&!hidden; }
         public static bool IsVideo(string path) { return Array.IndexOf(new[]{".mp4",".m4v",".mov",".wmv",".avi",".mkv",".webm"},Path.GetExtension(path??"").ToLowerInvariant())>=0; }
+        public static string EffectiveDefaultWallpaper(AppConfig settings)
+        {
+            if(settings==null)return "";
+            if(settings.AwayCarouselEnabled)
+            {
+                if(!string.IsNullOrEmpty(settings.SelectedAwayWallpaper) && File.Exists(settings.SelectedAwayWallpaper))
+                    return settings.SelectedAwayWallpaper;
+                if(settings.AwayWallpapers!=null)
+                {
+                    foreach(string p in settings.AwayWallpapers)
+                        if(!string.IsNullOrEmpty(p) && File.Exists(p))return p;
+                }
+            }
+            return settings.AwayWallpaper??"";
+        }
         public static string ChooseLockWallpaper(AppConfig settings,bool atHome,string desktop)
         {
-            if(settings.MatchHomeScreen)return settings.HideLocationWallpaper?settings.AwayWallpaper:desktop;
-            return settings.MatchDefaultWallpaper?settings.AwayWallpaper:settings.LockScreenWallpaper;
+            if(settings.MatchHomeScreen)return settings.HideLocationWallpaper?EffectiveDefaultWallpaper(settings):desktop;
+            return settings.MatchDefaultWallpaper?EffectiveDefaultWallpaper(settings):settings.LockScreenWallpaper;
         }
         static string lastOutput="";
         static string lastNetworkText="",lastSelectionToken="";
@@ -206,9 +264,10 @@ namespace PrivacyWallpaperService
         static void PublishOutput()
         {
             if(config==null || string.IsNullOrEmpty(currentWallpaper))return;
+            bool activeAudio=config.AudioEnabled && !privacyMode && !sessionEnding;
             string text=new JavaScriptSerializer().Serialize(new { desktop=currentWallpaper,
                 lockScreen=ChooseLockWallpaper(config,isAtHome,currentWallpaper),paused=privacyMode,
-                allowVideo=!sessionEnding&&(!config.CarouselEnabled||!isAtHome||config.HideLocationWallpaper),sessionEnding=sessionEnding,parentId=Process.GetCurrentProcess().Id });
+                allowVideo=!sessionEnding&&!privacyMode,sessionEnding=sessionEnding,audioEnabled=activeAudio,parentId=Process.GetCurrentProcess().Id });
             if(text==lastOutput)return;
             string path=Path.Combine(Path.GetDirectoryName(configPath),"wallpaper-output.json"),temporary=path+".tmp";
             File.WriteAllText(temporary,text);
@@ -229,20 +288,76 @@ namespace PrivacyWallpaperService
                 config=AppConfig.Load(configPath);
                 config.HideLocationWallpaper=!config.HideLocationWallpaper;
                 config.Save(configPath);
+                lastConfigText=File.ReadAllText(configPath);
                 if(config.HideLocationWallpaper) {
-                    resumeWallpaper=currentWallpaper;carouselTimer.Stop();SetWallpaper(config.AwayWallpaper);PublishOutput();
+                    resumeWallpaper=currentWallpaper;ApplyDefaultWallpaper(true);PublishOutput();
                 } else { isAtHome=false;CheckLocationAndSetWallpaper(); }
                 UpdateTrayMenu();PublishOutput();
             } catch(Exception ex) { trayIcon.ShowBalloonTip(3000,"Unable to change wallpaper mode",ex.Message,ToolTipIcon.Error); }
         }
+        public static void ClearWallpaperHistory()
+        {
+            ClearWallpaperHistoryKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers");
+            if(trayIcon!=null)
+                trayIcon.ShowBalloonTip(1500,"Wallpaper History","Cleared Windows recent wallpaper history.",ToolTipIcon.Info);
+        }
+        public static void ClearWallpaperHistoryKey(string subKeyPath)
+        {
+            try
+            {
+                using(var key=Registry.CurrentUser.OpenSubKey(subKeyPath,true))
+                {
+                    if(key==null)return;
+                    foreach(string name in key.GetValueNames())
+                    {
+                        if(name.StartsWith("BackgroundHistoryPath",StringComparison.OrdinalIgnoreCase))
+                            key.DeleteValue(name,false);
+                    }
+                }
+            } catch { }
+        }
+        public static void ToggleAudio()
+        {
+            try {
+                config=AppConfig.Load(configPath);
+                config.AudioEnabled=!config.AudioEnabled;
+                config.Save(configPath);
+                lastConfigText=File.ReadAllText(configPath);
+                UpdateTrayMenu();PublishOutput();
+                if(trayIcon!=null)
+                    trayIcon.ShowBalloonTip(1500,"Wallpaper Audio",config.AudioEnabled?"Wallpaper sound enabled.":"Wallpaper sound muted.",ToolTipIcon.Info);
+            } catch(Exception ex) { if(trayIcon!=null)trayIcon.ShowBalloonTip(3000,"Unable to change audio mode",ex.Message,ToolTipIcon.Error); }
+        }
         static void StepCarousel(int direction)
         {
-            if(!NetworkReady()) { CheckLocationAndSetWallpaper();return; }
-            if(!MayShowLocation(isAtHome,config.HideLocationWallpaper,privacyMode)||!config.CarouselEnabled)return;
-            var valid=GetValidHomeWallpapers();
+            if(config==null)return;
+            bool useLocation=MayShowLocation(isAtHome,config.HideLocationWallpaper,privacyMode)&&config.CarouselEnabled;
+            bool useDefault=(!isAtHome||config.HideLocationWallpaper||!NetworkReady())&&!privacyMode&&config.AwayCarouselEnabled;
+            if(!useLocation && !useDefault)return;
+            var valid=useLocation?GetValidHomeWallpapers():GetValidAwayWallpapers();
+            if(valid.Count==0)return;
             int index=valid.FindIndex(p=>string.Equals(p,currentWallpaper,StringComparison.OrdinalIgnoreCase));
             int next=AdjacentIndex(valid.Count,index,direction);
-            if(next>=0) { SetWallpaper(valid[next]);carouselTimer.Stop();carouselTimer.Start(); }
+            if(next>=0)
+            {
+                string chosen=valid[next];
+                if(useLocation)
+                {
+                    config.SelectedHomeWallpaper=chosen;
+                    config.CarouselSelectionToken=Guid.NewGuid().ToString("N");
+                    lastSelectionToken=config.CarouselSelectionToken;
+                }
+                else
+                {
+                    config.SelectedAwayWallpaper=chosen;
+                    config.AwaySelectionToken=Guid.NewGuid().ToString("N");
+                    lastAwaySelectionToken=config.AwaySelectionToken;
+                }
+                try { config.Save(configPath); lastConfigText=File.ReadAllText(configPath); } catch { }
+                SetWallpaper(chosen);
+                carouselTimer.Stop();
+                if(valid.Count>1)carouselTimer.Start();
+            }
         }
         static System.Windows.Forms.Timer carouselTimer;
         static Random rand = new Random();
@@ -269,16 +384,16 @@ namespace PrivacyWallpaperService
         static void RequireFreshLocation()
         {
             minimumFixTime=(DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds;
-            isAtHome=false;carouselTimer.Stop();SetWallpaper(config.AwayWallpaper);PublishOutput();
+            isAtHome=false;carouselTimer.Stop();ApplyDefaultWallpaper(true);PublishOutput();
         }
         internal static void SetSessionEndPolicy()
         {
             sessionEnding=true;privacyMode=true;isAtHome=false;
-            carouselTimer.Stop();SetWallpaper(config.AwayWallpaper);PublishOutput();
+            carouselTimer.Stop();SetWallpaper(EffectiveDefaultWallpaper(config));PublishOutput();
         }
         static void ApplyDefaultDesktopNow()
         {
-            try { string still=WallpaperStudioShared.StudioPaths.StillPath(config.AwayWallpaper);
+            try { string still=WallpaperStudioShared.StudioPaths.StillPath(EffectiveDefaultWallpaper(config));
                 if(File.Exists(still))SystemParametersInfo(SPI_SETDESKWALLPAPER,0,still,SPIF_UPDATEINIFILE|SPIF_SENDCHANGE); } catch { }
         }
         static void PrepareForSessionEnd()
@@ -366,11 +481,12 @@ namespace PrivacyWallpaperService
             try
             {
                 string configText=File.ReadAllText(configPath);
-                if(sessionEnding){isAtHome=false;carouselTimer.Stop();SetWallpaper(config.AwayWallpaper);return;}
+                if(sessionEnding){isAtHome=false;carouselTimer.Stop();SetWallpaper(EffectiveDefaultWallpaper(config));return;}
                 bool changed=configText!=lastConfigText;
                 if(changed || config==null)config=AppConfig.Load(configPath);
                 lastConfigText=configText;
                 if(config.CarouselSelectionToken!=lastSelectionToken) { resumeWallpaper="";lastSelectionToken=config.CarouselSelectionToken; }
+                if(config.AwaySelectionToken!=lastAwaySelectionToken) { resumeDefaultWallpaper="";lastAwaySelectionToken=config.AwaySelectionToken; }
                 UpdateTrayMenu();
                 string locations=File.Exists(locationsPath)?File.ReadAllText(locationsPath):"[]";
                 lastLocationsText=locations;
@@ -380,7 +496,8 @@ namespace PrivacyWallpaperService
                 if(networkState!=null)minimumFixTime=Math.Max(minimumFixTime,networkState.changedAt);
                 if(!NetworkReady())
                 {
-                    isAtHome=false;carouselTimer.Stop();SetWallpaper(config.AwayWallpaper);return;
+                    bool enteredAway=isAtHome;
+                    isAtHome=false;ApplyDefaultWallpaper(enteredAway||changed);return;
                 }
                 EnsureLocationProvider();
                 lastPositionText=File.Exists(currentLocationPath)?File.ReadAllText(currentLocationPath):"";
@@ -391,19 +508,45 @@ namespace PrivacyWallpaperService
                     : GeoCoordinate.Unknown;
                 bool wasAtHome=isAtHome;
                 isAtHome=IsInsideSavedPlace(current,locations,config.RadiusMeters);
-                if(config.HideLocationWallpaper) { carouselTimer.Stop();SetWallpaper(config.AwayWallpaper);return; }
+                if(config.HideLocationWallpaper) { ApplyDefaultWallpaper(wasAtHome||changed);return; }
                 if(isAtHome)
                 {
                     if(!wasAtHome || changed || string.IsNullOrEmpty(currentWallpaper)) ApplyHomeWallpaper();
                 }
-                else { carouselTimer.Stop();SetWallpaper(config.AwayWallpaper); }
+                else { ApplyDefaultWallpaper(wasAtHome||changed); }
             }
-            catch { isAtHome=false;carouselTimer.Stop();SetWallpaper(config.AwayWallpaper); }
+            catch { isAtHome=false;carouselTimer.Stop();SetWallpaper(EffectiveDefaultWallpaper(config)); }
             finally { isChecking=false;nextLocationCheck=DateTime.UtcNow.AddSeconds(30);UpdateTrayMenu();PublishOutput(); }
+        }
+        static string lastAwaySelectionToken="";
+        public static void ApplyDefaultWallpaper(bool initialOrChanged)
+        {
+            if(config==null)return;
+            if(sessionEnding || privacyMode) { carouselTimer.Stop();SetWallpaper(EffectiveDefaultWallpaper(config));return; }
+            if(config.AwayCarouselEnabled)
+            {
+                List<string> valid=GetValidAwayWallpapers();
+                if(valid.Count>0)
+                {
+                    if(initialOrChanged || string.IsNullOrEmpty(currentWallpaper) || !valid.Contains(currentWallpaper))
+                    {
+                        string chosen=valid.Contains(resumeDefaultWallpaper)?resumeDefaultWallpaper:valid.Contains(config.SelectedAwayWallpaper)?config.SelectedAwayWallpaper:PickRandomWallpaper(valid);
+                        resumeDefaultWallpaper="";
+                        SetWallpaper(chosen);
+                    }
+                    int intervalMs=Math.Max(1,Math.Min(120,config.CarouselIntervalMinutes))*60*1000;
+                    carouselTimer.Interval=intervalMs;
+                    if(valid.Count>1) { if(!carouselTimer.Enabled)carouselTimer.Start(); }
+                    else carouselTimer.Stop();
+                    return;
+                }
+            }
+            carouselTimer.Stop();
+            SetWallpaper(config.AwayWallpaper);
         }
         public static void ApplyHomeWallpaper()
         {
-            if(!NetworkReady()) { isAtHome=false;carouselTimer.Stop();SetWallpaper(config.AwayWallpaper);PublishOutput();return; }
+            if(!NetworkReady()) { isAtHome=false;ApplyDefaultWallpaper(true);PublishOutput();return; }
             if(!MayShowLocation(isAtHome,config.HideLocationWallpaper,privacyMode))return;
             if (config.CarouselEnabled)
             {
@@ -416,7 +559,7 @@ namespace PrivacyWallpaperService
                 }
                 else
                 {
-                    SetWallpaper(config.AwayWallpaper);
+                    SetWallpaper(EffectiveDefaultWallpaper(config));
                 }
 
                 int intervalMs = Math.Max(1, Math.Min(120,config.CarouselIntervalMinutes)) * 60 * 1000;
@@ -429,24 +572,26 @@ namespace PrivacyWallpaperService
                 carouselTimer.Stop();
                 string chosen = !string.IsNullOrEmpty(config.SelectedHomeWallpaper) && File.Exists(config.SelectedHomeWallpaper)
                     ? config.SelectedHomeWallpaper
-                    : (config.HomeWallpapers != null && config.HomeWallpapers.Count > 0 ? config.HomeWallpapers[0] : config.AwayWallpaper);
+                    : (config.HomeWallpapers != null && config.HomeWallpapers.Count > 0 ? config.HomeWallpapers[0] : EffectiveDefaultWallpaper(config));
                 SetWallpaper(chosen);
             }
         }
 
-        static List<string> GetValidHomeWallpapers()
+        static List<string> GetValidWallpapers(List<string> source)
         {
             List<string> valid = new List<string>();
-            if (config.HomeWallpapers != null)
+            if (source != null)
             {
-                foreach (string path in config.HomeWallpapers)
+                foreach (string path in source)
                 {
-                    if (!string.IsNullOrEmpty(path) && File.Exists(path) && !IsVideo(path))
+                    if (!string.IsNullOrEmpty(path) && File.Exists(path))
                         valid.Add(path);
                 }
             }
             return valid;
         }
+        static List<string> GetValidHomeWallpapers() { return GetValidWallpapers(config.HomeWallpapers); }
+        static List<string> GetValidAwayWallpapers() { return GetValidWallpapers(config.AwayWallpapers); }
 
         static string PickRandomWallpaper(List<string> valid)
         {
@@ -468,12 +613,12 @@ namespace PrivacyWallpaperService
 
         static void NextCarouselWallpaper()
         {
-            if(!NetworkReady()) { CheckLocationAndSetWallpaper();return; }
-            if (privacyMode || config.HideLocationWallpaper) return;
-            if (!isAtHome) return;
-            if (!config.CarouselEnabled) return;
+            if(privacyMode) return;
+            bool useLocation = NetworkReady() && isAtHome && !config.HideLocationWallpaper && config.CarouselEnabled;
+            bool useDefault = (!NetworkReady() || !isAtHome || config.HideLocationWallpaper) && config.AwayCarouselEnabled;
+            if (!useLocation && !useDefault) return;
 
-            List<string> valid = GetValidHomeWallpapers();
+            List<string> valid = useLocation ? GetValidHomeWallpapers() : GetValidAwayWallpapers();
             if (valid.Count > 1)
             {
                 string next = PickRandomWallpaper(valid);
@@ -483,13 +628,18 @@ namespace PrivacyWallpaperService
 
         static void UpdateTrayMenu()
         {
+            if(config==null)return;
             if(menuPrivacy!=null) { menuPrivacy.Text=config.HideLocationWallpaper?"Show location wallpaper":"Hide location wallpaper";menuPrivacy.Checked=config.HideLocationWallpaper;menuPrivacy.Tag=config.HideLocationWallpaper?"\uE785":"\uE72E"; }
-            bool canStep=MayShowLocation(isAtHome,config.HideLocationWallpaper,privacyMode)&&config.CarouselEnabled&&GetValidHomeWallpapers().Count>1;
+            if(menuAudioToggle!=null) { menuAudioToggle.Text=config.AudioEnabled?"Mute wallpaper sound":"Enable wallpaper sound";menuAudioToggle.Checked=config.AudioEnabled;menuAudioToggle.Tag=config.AudioEnabled?"\uE767":"\uE74F"; }
+            bool useLocation=MayShowLocation(isAtHome,config.HideLocationWallpaper,privacyMode)&&config.CarouselEnabled&&GetValidHomeWallpapers().Count>1;
+            bool useDefault=(!isAtHome||config.HideLocationWallpaper||!NetworkReady())&&!privacyMode&&config.AwayCarouselEnabled&&GetValidAwayWallpapers().Count>1;
+            bool canStep=useLocation||useDefault;
             if(menuPrevious!=null)menuPrevious.Enabled=canStep;
             if(menuNext!=null)menuNext.Enabled=canStep;
             if (menuCarouselToggle != null)
             {
-                if (config.CarouselEnabled)
+                bool activeCarousel = (!isAtHome || config.HideLocationWallpaper) ? config.AwayCarouselEnabled : config.CarouselEnabled;
+                if (activeCarousel)
                 {
                     menuCarouselToggle.Text = string.Format("Turn off carousel ({0} min)", config.CarouselIntervalMinutes);
                     menuCarouselToggle.Checked = true;
@@ -505,7 +655,7 @@ namespace PrivacyWallpaperService
 
             if (trayIcon != null)
             {
-                trayIcon.Text = "R - Wallpaper Studio · "+(config.HideLocationWallpaper?"Normal wallpaper":config.CarouselEnabled?"Carousel ON":"Carousel OFF");
+                trayIcon.Text = "R - Wallpaper Studio · "+(config.HideLocationWallpaper?"Normal wallpaper":(config.CarouselEnabled||config.AwayCarouselEnabled)?"Carousel ON":"Carousel OFF");
             }
         }
 
@@ -587,8 +737,13 @@ namespace PrivacyWallpaperService
                 menuCarouselToggle = trayMenu.AddAction("Turn on carousel", "\uE768", (s, e) => ToggleCarousel());
                 menuPrevious = trayMenu.AddAction("Previous wallpaper", "\uE892", (s, e) => StepCarousel(-1));
                 menuNext = trayMenu.AddAction("Next wallpaper", "\uE893", (s, e) => StepCarousel(1));
+                menuNext.ShortcutKeyDisplayString = "Ctrl+Alt+N";
+                menuAudioToggle = trayMenu.AddAction("Enable wallpaper sound", "\uE74F", (s, e) => ToggleAudio());
+                menuAudioToggle.ShortcutKeyDisplayString = "Ctrl+Alt+M";
                 menuPrivacy = trayMenu.AddAction("Hide location wallpaper", "\uE72E", (s, e) => TogglePrivacy());
                 menuPrivacy.ShortcutKeyDisplayString = "Ctrl+Alt+P";
+                var menuClearHistory = trayMenu.AddAction("Clear wallpaper history", "\uE74D", (s, e) => ClearWallpaperHistory());
+                menuClearHistory.ShortcutKeyDisplayString = "Ctrl+Alt+H";
                 trayMenu.AddAction("Refresh location", "\uE72C", (s, e) => CheckLocationAndSetWallpaper());
                 trayMenu.AddDivider();
                 trayMenu.AddAction("Exit Wallpaper Studio", "\uE7E8", (s, e) =>
@@ -623,6 +778,9 @@ namespace PrivacyWallpaperService
                 trayIcon.MouseClick += (s, e) => { if(e.Button==MouseButtons.Left)OpenConfigApp(); };
                 UpdateTrayMenu();
                 bool shortcutRegistered=RegisterHotKey(dispatcher.Handle,1,0x4003,0x50);
+                bool audioShortcutRegistered=RegisterHotKey(dispatcher.Handle,2,0x4003,0x4D);
+                bool nextShortcutRegistered=RegisterHotKey(dispatcher.Handle,3,0x4003,0x4E);
+                bool historyShortcutRegistered=RegisterHotKey(dispatcher.Handle,4,0x4003,0x48);
                 if(!shortcutRegistered)trayIcon.ShowBalloonTip(4000,"Wallpaper shortcut unavailable","Ctrl+Alt+P is already in use. Use Hide location-based wallpaper in this tray menu.",ToolTipIcon.Warning);
 
                 SystemEvents.SessionEnding += (s,e) => {
@@ -641,23 +799,30 @@ namespace PrivacyWallpaperService
                     else if(e.Mode==PowerModes.Resume) { privacyMode=false;RequireFreshLocation();CheckLocationAndSetWallpaper(); }
                 });
                 NetworkChange.NetworkAvailabilityChanged += (s,e) => OnUI(CheckLocationAndSetWallpaper);
-                locationTimer=new System.Windows.Forms.Timer { Interval=1000 };
+                locationTimer=new System.Windows.Forms.Timer { Interval=250 };
+                int fastPollTicks=0;
                 locationTimer.Tick += (s,e) => {
                     try {
+                        if(fastPollTicks<40) { fastPollTicks++; if(fastPollTicks==40 || isAtHome) locationTimer.Interval=1000; }
                         if(DateTime.UtcNow>=nextLocationCheck || File.ReadAllText(configPath)!=lastConfigText ||
                             (File.Exists(locationsPath)?File.ReadAllText(locationsPath):"[]")!=lastLocationsText ||
                             (File.Exists(currentLocationPath)?File.ReadAllText(currentLocationPath):"")!=lastPositionText ||
                             (File.Exists(NetworkPath)?File.ReadAllText(NetworkPath):"")!=lastNetworkText || (isAtHome&&!NetworkReady()))
                             CheckLocationAndSetWallpaper();
-                    } catch { carouselTimer.Stop();SetWallpaper(config.AwayWallpaper); }
+                    } catch { carouselTimer.Stop();SetWallpaper(EffectiveDefaultWallpaper(config)); }
                 };
                 locationTimer.Start();
-                RequireFreshLocation();ApplyDefaultDesktopNow();
+                minimumFixTime=(DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds-30;
+                EnsureLocationProvider();
                 CheckLocationAndSetWallpaper();
+                if(!isAtHome) ApplyDefaultDesktopNow();
                 // Run message loop
                 Application.Run(new ApplicationContext());
                 PrepareForSessionEnd();
                 if(shortcutRegistered)UnregisterHotKey(dispatcher.Handle,1);
+                if(audioShortcutRegistered)UnregisterHotKey(dispatcher.Handle,2);
+                if(nextShortcutRegistered)UnregisterHotKey(dispatcher.Handle,3);
+                if(historyShortcutRegistered)UnregisterHotKey(dispatcher.Handle,4);
                 StopLocationProvider();trayIcon.Dispose();trayMenu.Dispose();dispatcher.Dispose();
                 GC.KeepAlive(mutex);
             }

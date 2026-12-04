@@ -23,7 +23,7 @@
     setTimeout(retryTiles,retryDelay);
   }
   new ResizeObserver(()=>map.invalidateSize({pan:false})).observe(document.getElementById('map'));
-  let current=null,pending=null,currentData=null,pendingData=null,saved=[],savedMarkers=[],interacted=false,centered=false,saving=false,selectedId=null;
+  let current=null,pending=null,currentData=null,pendingData=null,saved=[],savedMarkers=[],interacted=false,centered=false,saving=false,selectedId=null,rangeMeters=150;
   let currentFocus=true;
   function action(remove,enabled){
     add.style.display='grid';
@@ -34,13 +34,15 @@
   function icon(color){return L.divIcon({className:'studio-pin',html:'<span class="pin" style="--pin-color:'+color+'"></span>',iconSize:[30,36],iconAnchor:[15,30],popupAnchor:[0,-30]});}
   function valid(p){return p&&Number.isFinite(p.latitude)&&Number.isFinite(p.longitude)&&p.latitude>=-90&&p.latitude<=90&&p.longitude>=-180&&p.longitude<=180;}
   function pointLabel(p){return p.latitude.toFixed(5)+', '+p.longitude.toFixed(5);}
-  function near(a,b){
-    if(!a||!b)return false;
+  function distanceMeters(a,b){
+    if(!a||!b)return Infinity;
     const rad=Math.PI/180,lat=(a.latitude-b.latitude)*rad,lon=(a.longitude-b.longitude)*rad;
     const h=Math.sin(lat/2)**2+Math.cos(a.latitude*rad)*Math.cos(b.latitude*rad)*Math.sin(lon/2)**2;
-    return 6371000*2*Math.asin(Math.sqrt(Math.min(1,Math.max(0,h))))<1;
+    return 6371000*2*Math.asin(Math.sqrt(Math.min(1,Math.max(0,h))));
   }
-  function currentSaved(){return saved.find(p=>near(p,currentData));}
+  function near(a,b){ return distanceMeters(a,b)<1; }
+  function withinRange(a,b){ return distanceMeters(a,b)<=rangeMeters; }
+  function currentSaved(){return saved.find(p=>withinRange(p,currentData));}
   function syncCurrent(){
     if(!currentData)return;
     const match=currentSaved();
@@ -78,8 +80,9 @@
   add.addEventListener('click',()=>{if(add.disabled)return;if(!selectedId&&!pendingData)return;saving=true;add.disabled=true;post({type:selectedId?'remove':'save'});});
   function receive(m){
     if(m.type==='locations'){
-      const selectedWasCurrent=selectedId&&saved.some(p=>p.id===selectedId&&near(p,currentData));
-      const savingCurrent=pendingData&&near(pendingData,currentData);
+      if(typeof m.rangeMeters==='number'&&m.rangeMeters>0)rangeMeters=m.rangeMeters;
+      const selectedWasCurrent=selectedId&&saved.some(p=>p.id===selectedId&&withinRange(p,currentData));
+      const savingCurrent=pendingData&&withinRange(pendingData,currentData);
       savedMarkers.forEach(marker=>marker.remove());savedMarkers=[];saved=m.locations.filter(valid);
       saved.forEach(p=>{
         const label=document.createElement('div');label.textContent=p.name+' · '+pointLabel(p);

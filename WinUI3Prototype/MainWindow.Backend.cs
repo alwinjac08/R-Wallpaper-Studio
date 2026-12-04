@@ -16,29 +16,40 @@ public sealed partial class MainWindow
     private TextBlock applicationStatus=null!;
     private bool backendLoaded,applying;
     private bool settingActive;
-    private async Task SetSelectedCarouselActiveAsync()
+    private async Task SetSelectedCarouselActiveAsync(WallpaperRole role)
     {
-        if(settingActive || document.SelectedImage is not { } selected)return;
+        if(settingActive || document.SelectedFor(role) is not { } selected)return;
         settingActive=true;RefreshCarousel();
         try
         {
             if(!verification && !capture)
             {
                 if(!backendLoaded)throw new InvalidOperationException("Wait for settings to finish loading.");
-                if(!File.Exists(selected.DisplayPath)||WallpaperMedia.IsVideo(selected.DisplayPath))throw new InvalidOperationException("Select an existing still image.");
+                if(!File.Exists(selected.DisplayPath))throw new InvalidOperationException("Select an existing image or video file.");
                 var next=File.Exists(SettingsPath)?BackendSettings.Load(SettingsPath):backend;
-                next.SelectedHomeWallpaper=selected.DisplayPath;next.CarouselEnabled=true;
-                if(!next.HomeWallpapers.Contains(selected.DisplayPath,StringComparer.OrdinalIgnoreCase))next.HomeWallpapers.Add(selected.DisplayPath);
-                next.CarouselSelectionToken=Guid.NewGuid().ToString("N");
+                if(role==WallpaperRole.Default)
+                {
+                    next.SelectedAwayWallpaper=selected.DisplayPath;next.AwayWallpaper=selected.DisplayPath;next.AwayCarouselEnabled=true;
+                    if(!next.AwayWallpapers.Contains(selected.DisplayPath,StringComparer.OrdinalIgnoreCase))next.AwayWallpapers.Add(selected.DisplayPath);
+                    next.AwaySelectionToken=Guid.NewGuid().ToString("N");
+                    backend.SelectedAwayWallpaper=selected.DisplayPath;backend.AwayWallpaper=selected.DisplayPath;backend.AwaySelectionToken=next.AwaySelectionToken;
+                }
+                else
+                {
+                    next.SelectedHomeWallpaper=selected.DisplayPath;next.CarouselEnabled=true;
+                    if(!next.HomeWallpapers.Contains(selected.DisplayPath,StringComparer.OrdinalIgnoreCase))next.HomeWallpapers.Add(selected.DisplayPath);
+                    next.CarouselSelectionToken=Guid.NewGuid().ToString("N");
+                    backend.SelectedHomeWallpaper=selected.DisplayPath;backend.CarouselSelectionToken=next.CarouselSelectionToken;
+                }
                 await next.SaveAsync(SettingsPath);
-                backend.SelectedHomeWallpaper=selected.DisplayPath;backend.CarouselSelectionToken=next.CarouselSelectionToken;
                 string engine=Path.Combine(AppContext.BaseDirectory,"WallpaperService.exe");
                 bool running=false;
                 foreach(var process in Process.GetProcessesByName("WallpaperService"))using(process)
                     try { running|=string.Equals(process.MainModule?.FileName,engine,StringComparison.OrdinalIgnoreCase); } catch { }
                 if(!running)Process.Start(new ProcessStartInfo(engine) { WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true })?.Dispose();
             }
-            document.LocationImage=selected;
+            if(role==WallpaperRole.Default) document.DefaultImage=selected;
+            else document.LocationImage=selected;
             RefreshCards();RefreshCarousel();
         }
         catch(Exception ex) { await ShowErrorAsync("Unable to set active wallpaper",ex.Message); }
@@ -68,13 +79,19 @@ public sealed partial class MainWindow
                 }
                 await locationStore.SaveAsync(savedLocations);
             }
-            document.DefaultImage=LoadConfiguredImage(backend.AwayWallpaper);
+            string defaultPath=!string.IsNullOrWhiteSpace(backend.SelectedAwayWallpaper)?backend.SelectedAwayWallpaper:backend.AwayWallpaper;
+            document.DefaultImage=LoadConfiguredImage(defaultPath);
+            document.DefaultCarouselImages.Clear();
+            foreach(string path in backend.AwayWallpapers) document.AddImage(LoadConfiguredImage(path),WallpaperRole.Default);
+            if(document.DefaultCarouselImages.Count==0 && !string.IsNullOrWhiteSpace(defaultPath)) document.AddImage(document.DefaultImage,WallpaperRole.Default);
+            document.DefaultCarouselEnabled=backend.AwayCarouselEnabled;
             document.IndependentLockImage=LoadConfiguredImage(string.IsNullOrWhiteSpace(backend.LockScreenWallpaper)?backend.AwayWallpaper:backend.LockScreenWallpaper);
             document.LocationImage=LoadConfiguredImage(backend.SelectedHomeWallpaper);
             document.CarouselImages.Clear();
-            foreach(string path in backend.HomeWallpapers) document.AddImage(LoadConfiguredImage(path));
+            foreach(string path in backend.HomeWallpapers) document.AddImage(LoadConfiguredImage(path),WallpaperRole.Location);
             document.MatchDefault=backend.MatchDefaultWallpaper; document.MatchHomeScreen=backend.MatchHomeScreen; document.CarouselEnabled=backend.CarouselEnabled;
             document.RotationMinutes=Math.Clamp(backend.CarouselIntervalMinutes,1,30);
+            document.RangeMeters=backend.RadiusMeters>0?Math.Clamp((int)Math.Round(backend.RadiusMeters),50,5000):150;
             if(!firstRun && !File.Exists(locationStore.FilePath) && !locationsReadFailed)
             {
                 var point=new MapPoint(backend.HomeLatitude,backend.HomeLongitude);
@@ -82,7 +99,21 @@ public sealed partial class MainWindow
                 PostLocations(true,false);
             }
             backendLoaded=true; applyButton.IsEnabled=true;
-            RefreshCards(); RefreshCarousel(); RefreshLayout(); RefreshRotation(); RefreshBackendStatus();
+            if(!firstRun)
+            {
+                try
+                {
+                    string engine=Path.Combine(AppContext.BaseDirectory,"WallpaperService.exe");
+                    if(File.Exists(engine))
+                    {
+                        bool running=false;
+                        foreach(var process in Process.GetProcessesByName("WallpaperService"))using(process)
+                            try { running|=string.Equals(process.MainModule?.FileName,engine,StringComparison.OrdinalIgnoreCase); } catch { }
+                        if(!running)Process.Start(new ProcessStartInfo(engine) { WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true })?.Dispose();
+                    }
+                } catch { }
+            }
+            RefreshCards(); RefreshCarousel(); RefreshLayout(false); RefreshRotation(); RefreshRange(); RefreshBackendStatus();
             backendStatusTimer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(2) };
             backendStatusTimer.Tick+=(_,_)=>RefreshBackendStatus(); backendStatusTimer.Start();
             Closed+=(_,_)=>backendStatusTimer.Stop();
@@ -104,41 +135,31 @@ public sealed partial class MainWindow
     }
     private void ShowRotationOptions()
     {
-        var presenter=new Style(typeof(MenuFlyoutPresenter));
-        presenter.Setters.Add(new Setter(Control.BackgroundProperty,Brush(Paper)));
-        presenter.Setters.Add(new Setter(Control.BorderBrushProperty,Brush("#DFDFF1")));
-        presenter.Setters.Add(new Setter(Control.BorderThicknessProperty,new Thickness(1)));
-        presenter.Setters.Add(new Setter(Control.CornerRadiusProperty,new CornerRadius(14)));
-        presenter.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(6)));
-        presenter.Setters.Add(new Setter(FrameworkElement.MinWidthProperty,186d));
-        presenter.Setters.Add(new Setter(FrameworkElement.MaxHeightProperty,320d));
-        var menu=new MenuFlyout { MenuFlyoutPresenterStyle=presenter,Placement=Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
-        foreach(int minutes in new[]{1,5,10,15,30})
-        {
-            var item=new ToggleMenuFlyoutItem { Text=$"{minutes} min",IsChecked=minutes==document.RotationMinutes,
-                FontFamily=inter,FontSize=14,Foreground=Brush(Navy),CornerRadius=new CornerRadius(8),
-                Background=Brush(minutes==document.RotationMinutes?"#DFDFF1":Paper) };
-            item.Resources["MenuFlyoutItemBackgroundPointerOver"]=Brush("#EBEBF9");
-            item.Resources["MenuFlyoutItemBackgroundPressed"]=Brush("#DFDFF1");
-            item.Click+=(_,_)=> { document.RotationMinutes=minutes; RefreshRotation();menu.Hide(); };
-            menu.Items.Add(item);
-        }
-        menu.ShowAt(rotationButton);
+        var options=new[]{1,5,10,15,30}.Select(m=>(m,$"{m} min")).ToList();
+        ShowAnimatedDropdown(rotationButton,rotationArrow,186,options,document.RotationMinutes,minutes=> { document.RotationMinutes=minutes; RefreshRotation(); });
     }
     private BackendSettings PrepareSettings()
     {
         string Require(WallpaperImage image) { if(!File.Exists(image.DisplayPath))throw new FileNotFoundException("Choose an existing image for: "+image.Name); return image.DisplayPath; }
         var next=System.Text.Json.JsonSerializer.Deserialize<BackendSettings>(System.Text.Json.JsonSerializer.Serialize(backend))!;
-        next.AwayWallpaper=Require(document.DefaultImage);
+        next.AwayWallpapers=document.DefaultCarouselImages.Select(Require).ToList();
+        if(document.DefaultCarouselEnabled && next.AwayWallpapers.Count==0)throw new InvalidOperationException("Add at least one image or video to the default wallpaper carousel.");
+        next.AwayWallpaper=File.Exists(document.DefaultImage.DisplayPath)?document.DefaultImage.DisplayPath:(next.AwayWallpapers.FirstOrDefault()??Require(document.DefaultImage));
+        next.SelectedAwayWallpaper=next.AwayWallpaper;
+        next.AwayCarouselEnabled=document.DefaultCarouselEnabled;
         next.LockScreenWallpaper=document.MatchDefault?document.IndependentLockImage.DisplayPath:Require(document.IndependentLockImage);
         next.MatchDefaultWallpaper=document.MatchDefault;
-        next.MatchHomeScreen=document.MatchHomeScreen;next.RadiusMeters=150;
-        next.SelectedHomeWallpaper=Require(document.LocationImage);
+        next.MatchHomeScreen=document.MatchHomeScreen;next.RadiusMeters=document.RangeMeters;
         next.HomeWallpapers=document.CarouselImages.Select(Require).ToList();
-        if(document.CarouselEnabled && next.HomeWallpapers.Count==0)throw new InvalidOperationException("Add at least one image to the carousel.");
-        if(next.HomeWallpapers.Any(WallpaperMedia.IsVideo))throw new InvalidOperationException("The carousel supports still images only. Remove videos from the list.");
+        if(document.CarouselEnabled && next.HomeWallpapers.Count==0)throw new InvalidOperationException("Add at least one image or video to the location carousel.");
+        next.SelectedHomeWallpaper=File.Exists(document.LocationImage.DisplayPath)?document.LocationImage.DisplayPath:(next.HomeWallpapers.FirstOrDefault()??Require(document.LocationImage));
         next.CarouselEnabled=document.CarouselEnabled;next.CarouselIntervalMinutes=document.RotationMinutes;
-        if(!verification && !capture && File.Exists(SettingsPath))next.HideLocationWallpaper=BackendSettings.Load(SettingsPath).HideLocationWallpaper;
+        if(!verification && !capture && File.Exists(SettingsPath))
+        {
+            var disk=BackendSettings.Load(SettingsPath);
+            next.HideLocationWallpaper=disk.HideLocationWallpaper;
+            next.AudioEnabled=disk.AudioEnabled;
+        }
         return next;
     }
     private async Task ApplyBackendAsync()
@@ -216,8 +237,10 @@ public sealed partial class MainWindow
         applicationStatus.Text=own?"Wallpaper service running":legacy?"Existing service running · Click Apply to connect":"Click Apply to start wallpaper service";
         if(own)
         {
-            bool hidden=false;try { hidden=BackendSettings.Load(SettingsPath).HideLocationWallpaper; } catch { }
-            applicationStatus.Text=hidden?"Normal wallpaper mode · Ctrl+Alt+P to resume":"Wallpaper service running · Ctrl+Alt+P to hide location wallpaper";
+            bool hidden=false,audioOn=false;
+            try { var disk=BackendSettings.Load(SettingsPath); hidden=disk.HideLocationWallpaper; audioOn=disk.AudioEnabled; } catch { }
+            string soundText=audioOn?"Sound ON (Ctrl+Alt+M)":"Muted (Ctrl+Alt+M)";
+            applicationStatus.Text=hidden?$"Normal wallpaper mode · Ctrl+Alt+P to resume · {soundText}":$"Running · Ctrl+Alt+P location · Ctrl+Alt+N next · {soundText}";
             if(!hidden)
             {
                 try {

@@ -44,8 +44,14 @@ class BackendChecks {
   policy.MatchDefaultWallpaper=false;
   Check(Program.ChooseLockWallpaper(policy,false,"default")=="default","Disconnected state mirrors the default desktop when Match Home is enabled");
   string temporary=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"wallpaper-mode-"+Guid.NewGuid()+".json");
-  try { var settings=new AppConfig { HideLocationWallpaper=true,CarouselSelectionToken="new-selection" };settings.Save(temporary);Check(AppConfig.Load(temporary).HideLocationWallpaper,"Manual hide survives settings save and reload");Check(AppConfig.Load(temporary).CarouselSelectionToken=="new-selection","Explicit selection requests survive settings save and reload"); }
+  try { var settings=new AppConfig { HideLocationWallpaper=true,AudioEnabled=true,AwayCarouselEnabled=true,SelectedAwayWallpaper="away2.jpg",AwayWallpapers=new System.Collections.Generic.List<string>{"away1.jpg","away2.jpg"},RadiusMeters=500,CarouselSelectionToken="new-selection" };settings.Save(temporary);var reloaded=AppConfig.Load(temporary);Check(reloaded.HideLocationWallpaper,"Manual hide survives settings save and reload");Check(reloaded.AudioEnabled,"Audio preference survives settings save and reload");Check(reloaded.AwayCarouselEnabled&&reloaded.SelectedAwayWallpaper=="away2.jpg"&&reloaded.AwayWallpapers.Count==2,"Default carousel settings survive save and reload");Check(reloaded.RadiusMeters==500,"Configured map range survives save and reload");Check(reloaded.CarouselSelectionToken=="new-selection","Explicit selection requests survive settings save and reload"); }
   finally { if(System.IO.File.Exists(temporary))System.IO.File.Delete(temporary); }
+  string testSubKey=@"Software\RWallpaperStudioTest\History_"+Guid.NewGuid().ToString("N");
+  try {
+   using(var k=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(testSubKey)) { k.SetValue("BackgroundHistoryPath0","a.jpg");k.SetValue("BackgroundHistoryPath1","b.jpg");k.SetValue("BackgroundType",0); }
+   Program.ClearWallpaperHistoryKey(testSubKey);
+   using(var k=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(testSubKey)) { Check(k.GetValue("BackgroundHistoryPath0")==null&&k.GetValue("BackgroundHistoryPath1")==null&&Convert.ToInt32(k.GetValue("BackgroundType"))==0,"Clearing wallpaper history removes BackgroundHistoryPath values while preserving BackgroundType"); }
+  } finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\RWallpaperStudioTest",false); }
  }
  static void Check(bool condition,string message) { if(!condition)throw new Exception(message);Console.WriteLine("PASS: "+message); }
 }

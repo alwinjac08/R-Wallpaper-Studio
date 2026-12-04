@@ -15,17 +15,24 @@ public sealed class StudioState
     public WallpaperImage LocationImage { get; set; }
     public bool MatchDefault { get; set; }
     public bool MatchHomeScreen { get; set; }
+    public bool DefaultCarouselEnabled { get; set; }
     public bool CarouselEnabled { get; set; }
+    public bool AnyCarouselEnabled => DefaultCarouselEnabled || CarouselEnabled;
     public int RotationMinutes { get; set; }=15;
+    public int RangeMeters { get; set; }=150;
+    public string? SelectedDefaultImageId { get; private set; }
     public string? SelectedImageId { get; private set; }
+    public List<WallpaperImage> DefaultCarouselImages { get; } = [];
     public List<WallpaperImage> CarouselImages { get; }
     public WallpaperImage EffectiveLockImage => MatchDefault ? DefaultImage : IndependentLockImage;
+    public WallpaperImage? SelectedDefaultImage => DefaultCarouselImages.Find(i => i.Id == SelectedDefaultImageId);
     public WallpaperImage? SelectedImage => CarouselImages.Find(i => i.Id == SelectedImageId);
 
     public StudioState()
     {
         var cafe = BuiltIn("cafe", "Sample-location.png", "Placeholder.png", "1.86MB");
         CarouselImages = [BuiltIn("home", "Sample-alternate.png", "PlaceholderAlternate.png", "1.86MB"), cafe];
+        DefaultCarouselImages = [DefaultImage];
         LocationImage = cafe;
     }
 
@@ -39,50 +46,72 @@ public sealed class StudioState
         _ => LocationImage
     };
 
+    public List<WallpaperImage> CarouselFor(WallpaperRole role) => role == WallpaperRole.Default ? DefaultCarouselImages : CarouselImages;
+    public string? SelectedIdFor(WallpaperRole role) => role == WallpaperRole.Default ? SelectedDefaultImageId : SelectedImageId;
+    public WallpaperImage? SelectedFor(WallpaperRole role) => role == WallpaperRole.Default ? SelectedDefaultImage : SelectedImage;
+
     public void ChooseImage(WallpaperRole role, WallpaperImage image)
     {
         switch(role)
         {
-            case WallpaperRole.Default: DefaultImage=image; break;
+            case WallpaperRole.Default:
+                DefaultImage=image;
+                AddImage(image,WallpaperRole.Default);
+                break;
             case WallpaperRole.LockScreen: IndependentLockImage=image; break;
             case WallpaperRole.Location:
                 LocationImage=image;
-                if(!WallpaperMedia.IsVideo(image.DisplayPath)) AddImage(image);
-                SelectedImageId=image.Id;
+                AddImage(image,WallpaperRole.Location);
                 break;
         }
     }
 
-    public void AddImage(WallpaperImage image)
+    public void AddImage(WallpaperImage image, WallpaperRole role = WallpaperRole.Location)
     {
-        if(!CarouselImages.Any(i=>i.Id==image.Id)) CarouselImages.Add(image);
+        var list = CarouselFor(role);
+        if(!list.Any(i=>i.Id==image.Id)) list.Add(image);
     }
 
-    public void SelectImage(string id)
+    public void SelectImage(string id, WallpaperRole role = WallpaperRole.Location)
     {
-        if(CarouselImages.Any(i=>i.Id==id)) SelectedImageId=id;
+        var list = CarouselFor(role);
+        if(list.Any(i=>i.Id==id))
+        {
+            if(role == WallpaperRole.Default) SelectedDefaultImageId = id;
+            else SelectedImageId = id;
+        }
     }
-    public void ClearSelection()=>SelectedImageId=null;
-    public void MoveCarouselImage(string id,int destination)
+    public void ClearSelection(WallpaperRole role = WallpaperRole.Location)
     {
-        int source=CarouselImages.FindIndex(image=>image.Id==id);
+        if(role == WallpaperRole.Default) SelectedDefaultImageId = null;
+        else SelectedImageId = null;
+    }
+    public void MoveCarouselImage(string id,int destination, WallpaperRole role = WallpaperRole.Location)
+    {
+        var list = CarouselFor(role);
+        int source=list.FindIndex(image=>image.Id==id);
         if(source<0)return;
-        destination=Math.Clamp(destination,0,CarouselImages.Count-1);
+        destination=Math.Clamp(destination,0,list.Count-1);
         if(source==destination)return;
-        var image=CarouselImages[source];CarouselImages.RemoveAt(source);CarouselImages.Insert(destination,image);
+        var image=list[source];list.RemoveAt(source);list.Insert(destination,image);
     }
 
-    public void SetSelectedActive()
+    public void SetSelectedActive(WallpaperRole role = WallpaperRole.Location)
     {
-        if(SelectedImage is { } image) LocationImage=image;
+        if(role == WallpaperRole.Default) { if(SelectedDefaultImage is { } d) DefaultImage = d; }
+        else if(SelectedImage is { } image) LocationImage=image;
     }
 
-    public void RemoveSelected()
+    public void RemoveSelected(WallpaperRole role = WallpaperRole.Location)
     {
-        if(SelectedImage is not { } selected) return;
-        int index=CarouselImages.IndexOf(selected);
-        CarouselImages.Remove(selected);
-        SelectedImageId=CarouselImages.Count==0 ? null : CarouselImages[Math.Min(index,CarouselImages.Count-1)].Id;
+        var list = CarouselFor(role);
+        var selected = SelectedFor(role);
+        if(selected == null) return;
+        int index=list.IndexOf(selected);
+        list.Remove(selected);
+        string? nextId = list.Count==0 ? null : list[Math.Min(index,list.Count-1)].Id;
+        if(role == WallpaperRole.Default) SelectedDefaultImageId = nextId;
+        else SelectedImageId = nextId;
     }
 }
 
