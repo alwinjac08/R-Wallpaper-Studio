@@ -20,6 +20,8 @@ public sealed class BackendSettings
     public bool CarouselEnabled { get; set; }
     public bool HideLocationWallpaper { get; set; }
     public bool AudioEnabled { get; set; }
+    public bool AwayAudioAllowed { get; set; } = true;
+    public bool HomeAudioAllowed { get; set; } = true;
     public int CarouselIntervalMinutes { get; set; }=15;
     public double HomeLatitude { get; set; }
     public double HomeLongitude { get; set; }

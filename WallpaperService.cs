@@ -31,6 +31,8 @@ namespace PrivacyWallpaperService
         public bool CarouselEnabled { get; set; }
         public bool HideLocationWallpaper { get; set; }
         public bool AudioEnabled { get; set; }
+        public bool AwayAudioAllowed { get; set; }
+        public bool HomeAudioAllowed { get; set; }
         public int CarouselIntervalMinutes { get; set; }
         public double HomeLatitude { get; set; }
         public double HomeLongitude { get; set; }
@@ -54,6 +56,8 @@ namespace PrivacyWallpaperService
             MatchDefaultWallpaper = true;
             SelectedHomeWallpaper = "";
             AudioEnabled = false;
+            AwayAudioAllowed = true;
+            HomeAudioAllowed = true;
         }
 
         public static AppConfig Load(string path)
@@ -130,6 +134,10 @@ namespace PrivacyWallpaperService
                             cfg.HideLocationWallpaper = Convert.ToBoolean(dict["HideLocationWallpaper"]);
                         if (dict.ContainsKey("AudioEnabled"))
                             cfg.AudioEnabled = Convert.ToBoolean(dict["AudioEnabled"]);
+                        if (dict.ContainsKey("AwayAudioAllowed"))
+                            cfg.AwayAudioAllowed = Convert.ToBoolean(dict["AwayAudioAllowed"]);
+                        if (dict.ContainsKey("HomeAudioAllowed"))
+                            cfg.HomeAudioAllowed = Convert.ToBoolean(dict["HomeAudioAllowed"]);
 
                         if (dict.ContainsKey("CarouselIntervalMinutes"))
                             cfg.CarouselIntervalMinutes = Convert.ToInt32(dict["CarouselIntervalMinutes"]);
@@ -261,10 +269,15 @@ namespace PrivacyWallpaperService
             return NetworkInterface.GetIsNetworkAvailable() && locationProvider!=null && !locationProvider.HasExited &&
                 HasFreshNetwork(File.Exists(NetworkPath)?File.ReadAllText(NetworkPath):"",locationProvider.Id,(DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds);
         }
+        public static bool IsAudioAllowedForCurrentMode(AppConfig settings,bool atHome)
+        {
+            if(settings==null)return false;
+            return (atHome&&!settings.HideLocationWallpaper)?settings.HomeAudioAllowed:settings.AwayAudioAllowed;
+        }
         static void PublishOutput()
         {
             if(config==null || string.IsNullOrEmpty(currentWallpaper))return;
-            bool activeAudio=config.AudioEnabled && !privacyMode && !sessionEnding;
+            bool activeAudio=IsAudioAllowedForCurrentMode(config,isAtHome) && config.AudioEnabled && !privacyMode && !sessionEnding;
             string text=new JavaScriptSerializer().Serialize(new { desktop=currentWallpaper,
                 lockScreen=ChooseLockWallpaper(config,isAtHome,currentWallpaper),paused=privacyMode,
                 allowVideo=!sessionEnding&&!privacyMode,sessionEnding=sessionEnding,audioEnabled=activeAudio,parentId=Process.GetCurrentProcess().Id });
@@ -320,6 +333,14 @@ namespace PrivacyWallpaperService
         {
             try {
                 config=AppConfig.Load(configPath);
+                if(!IsAudioAllowedForCurrentMode(config,isAtHome))
+                {
+                    if(config.AudioEnabled) { config.AudioEnabled=false; config.Save(configPath); lastConfigText=File.ReadAllText(configPath); }
+                    UpdateTrayMenu();PublishOutput();
+                    if(trayIcon!=null)
+                        trayIcon.ShowBalloonTip(2000,"Wallpaper Audio Disabled","Enable 'Audio Enabled' in Wallpaper Studio to play audio.",ToolTipIcon.Info);
+                    return;
+                }
                 config.AudioEnabled=!config.AudioEnabled;
                 config.Save(configPath);
                 lastConfigText=File.ReadAllText(configPath);
@@ -482,6 +503,7 @@ namespace PrivacyWallpaperService
             {
                 string configText=File.ReadAllText(configPath);
                 if(sessionEnding){isAtHome=false;carouselTimer.Stop();SetWallpaper(EffectiveDefaultWallpaper(config));return;}
+                if(privacyMode){carouselTimer.Stop();return;}
                 bool changed=configText!=lastConfigText;
                 if(changed || config==null)config=AppConfig.Load(configPath);
                 lastConfigText=configText;
@@ -512,6 +534,7 @@ namespace PrivacyWallpaperService
                 if(isAtHome)
                 {
                     if(!wasAtHome || changed || string.IsNullOrEmpty(currentWallpaper)) ApplyHomeWallpaper();
+                    else if(config.CarouselEnabled && !carouselTimer.Enabled && GetValidHomeWallpapers().Count>1) carouselTimer.Start();
                 }
                 else { ApplyDefaultWallpaper(wasAtHome||changed); }
             }
@@ -630,7 +653,8 @@ namespace PrivacyWallpaperService
         {
             if(config==null)return;
             if(menuPrivacy!=null) { menuPrivacy.Text=config.HideLocationWallpaper?"Show location wallpaper":"Hide location wallpaper";menuPrivacy.Checked=config.HideLocationWallpaper;menuPrivacy.Tag=config.HideLocationWallpaper?"\uE785":"\uE72E"; }
-            if(menuAudioToggle!=null) { menuAudioToggle.Text=config.AudioEnabled?"Mute wallpaper sound":"Enable wallpaper sound";menuAudioToggle.Checked=config.AudioEnabled;menuAudioToggle.Tag=config.AudioEnabled?"\uE767":"\uE74F"; }
+            bool audioAllowed=IsAudioAllowedForCurrentMode(config,isAtHome);
+            if(menuAudioToggle!=null) { menuAudioToggle.Enabled=audioAllowed; menuAudioToggle.Text=audioAllowed?(config.AudioEnabled?"Mute Audio":"Enable Audio"):"Audio Disabled"; menuAudioToggle.Checked=audioAllowed&&config.AudioEnabled; menuAudioToggle.Tag=(audioAllowed&&config.AudioEnabled)?"\uE767":"\uE74F"; }
             bool useLocation=MayShowLocation(isAtHome,config.HideLocationWallpaper,privacyMode)&&config.CarouselEnabled&&GetValidHomeWallpapers().Count>1;
             bool useDefault=(!isAtHome||config.HideLocationWallpaper||!NetworkReady())&&!privacyMode&&config.AwayCarouselEnabled&&GetValidAwayWallpapers().Count>1;
             bool canStep=useLocation||useDefault;
@@ -789,10 +813,12 @@ namespace PrivacyWallpaperService
                 SystemEvents.SessionSwitch += (s,e) => OnUI(() => {
                     if(e.Reason==SessionSwitchReason.SessionLock)
                     {
-                        privacyMode=true;carouselTimer.Stop();CheckLocationAndSetWallpaper();PublishOutput();
+                        privacyMode=true;carouselTimer.Stop();PublishOutput();
                     }
                     else if(e.Reason==SessionSwitchReason.SessionUnlock)
-                    { privacyMode=false;RequireFreshLocation();CheckLocationAndSetWallpaper(); }
+                    {
+                        privacyMode=false;CheckLocationAndSetWallpaper();PublishOutput();
+                    }
                 });
                 SystemEvents.PowerModeChanged += (s,e) => OnUI(() => {
                     if(e.Mode==PowerModes.Suspend) { privacyMode=true;RequireFreshLocation();ApplyDefaultDesktopNow(); }

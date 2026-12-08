@@ -52,7 +52,9 @@ public sealed partial class MainWindow : Window
         public Button SelectFolder { get; init; } = null!;
         public Button RemoveImage { get; init; } = null!;
         public Button SetActive { get; init; } = null!;
+        public Button CropImage { get; init; } = null!;
         public ToggleButton Checkbox { get; init; } = null!;
+        public ToggleButton AudioCheckbox { get; init; } = null!;
         public RectangleGeometry Clip { get; init; } = null!;
         public TranslateTransform SingleSlide { get; init; } = null!;
         public TranslateTransform CarouselSlide { get; init; } = null!;
@@ -80,7 +82,7 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
-        Title="R - Wallpaper Studio V3";
+        Title="R - Wallpaper Studio V4";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"app_icon.ico"));
         var host=new Grid { Background=Brush(Paper),RequestedTheme=ElementTheme.Light,
             KeyboardAcceleratorPlacementMode=KeyboardAcceleratorPlacementMode.Hidden };
@@ -258,7 +260,7 @@ public sealed partial class MainWindow : Window
     }
     private void BuildChrome()
     {
-        IconAsset(artboard,"Wallpaper.png",17,12,24,24); Text(artboard,"R - Wallpaper Studio V3",63,16);
+        IconAsset(artboard,"Wallpaper.png",17,12,24,24); Text(artboard,"R - Wallpaper Studio V4",63,16);
         Caption("\uE921",870,()=>((OverlappedPresenter)AppWindow.Presenter).Minimize()); Caption("\uE922",918,null); Caption("\uE8BB",966,Close);
         Text(artboard,"R - Wallpaper Studio",17,65,24,semibold:true);
         Text(artboard,"Configure multi-wallpaper carousel, single wallpaper selection and location privacy.",17,98);
@@ -290,7 +292,7 @@ public sealed partial class MainWindow : Window
         var button=ActionButton(artboard,"",x,0,click,Paper,"#000000",48,48);
         button.Content=new FontIcon { FontFamily=new FontFamily("Segoe Fluent Icons"),Glyph=glyph,FontSize=10,Foreground=Brush("#000000") };
     }
-    private sealed record CardView(Canvas Card,Border Surface,Border Preview,TextBlock Path,TextBlock Name,TextBlock Size,TextBlock Date,Button Browse,TextBlock Status);
+    private sealed record CardView(Canvas Card,Border Surface,Border Preview,TextBlock Path,TextBlock Name,TextBlock Size,TextBlock Date,Button Browse,Button Crop,TextBlock Status);
     private void BuildWallpaperCard(WallpaperRole role,double top,double height,string title)
     {
         bool def=role==WallpaperRole.Default,location=role==WallpaperRole.Location,lockScreen=role==WallpaperRole.LockScreen;
@@ -313,9 +315,10 @@ public sealed partial class MainWindow : Window
             Text(singlePanel,"Match Default Wallpaper",532,101);
             matchCheckbox=Check(singlePanel,"Match Default Wallpaper",704,102,document.MatchDefault,v=> { document.MatchDefault=v; RefreshCards(); });
         }
-        var input=Surface(singlePanel,325,140,473,55,Paper);
+        var input=Surface(singlePanel,325,140,390,55,Paper);
         var path=new TextBlock { FontFamily=inter,FontSize=14,FontWeight=FontWeights.Light,Foreground=Brush("#000000"),Margin=new Thickness(18,0,0,0),VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.NoWrap };
         input.Child=path;
+        var crop=ActionButton(singlePanel,"Crop",725,140,()=>_=CropImageAsync(role,document.ForRole(role),false),"#DFDFF1",Navy,85,55,16,true); AutomationProperties.SetName(crop,"Crop "+title);
         var browse=ActionButton(singlePanel,"Browse",820,140,()=>_=BrowseAsync(role)); AutomationProperties.SetName(browse,"Browse "+title);
         var name=Text(singlePanel,"",17,216,width:260,height:60);
         double y=location||lockScreen?226:216,sx=location?306:297;
@@ -324,6 +327,11 @@ public sealed partial class MainWindow : Window
 
         if(def || location)
         {
+            Text(card,"Audio Enabled:",646,17);
+            bool initialAudio=def?document.DefaultAudioAllowed:document.LocationAudioAllowed;
+            var audioCb=Check(card,(def?"Default ":"")+"Audio Enabled",758,18,initialAudio,v=> {
+                if(def) document.DefaultAudioAllowed=v; else document.LocationAudioAllowed=v;
+            });
             Text(card,"Wallpaper Carousel:",804,17);
             bool initialChecked=def?document.DefaultCarouselEnabled:document.CarouselEnabled;
             var cb=Check(card,(def?"Default ":"")+"Wallpaper Carousel",945,18,initialChecked,v=> {
@@ -348,6 +356,7 @@ public sealed partial class MainWindow : Window
                 VerticalContentAlignment=VerticalAlignment.Top,ZoomMode=ZoomMode.Disabled,Content=rows
             };
             Place(carouselPanel,scroll,325,100);
+            var cropListBtn=ActionButton(carouselPanel,"Crop",540,300,()=> { if(document.SelectedFor(role) is { } sel) _=CropImageAsync(role,sel,true); },Paper,Active,54,29,14,false);
             var addBtn=ActionButton(carouselPanel,"Add Image",604,300,()=>_=AddImagesAsync(role),Paper,Active,80,29,14,false);
             var folderBtn=ActionButton(carouselPanel,"Select Folder",694,300,()=>_=AddFolderAsync(role),Paper,Active,99,29,14,false);
             var removeBtn=ActionButton(carouselPanel,"Remove",804,300,()=> { document.RemoveSelected(role); RefreshCarousel(); },Paper,Inactive,68,29,14,false);
@@ -356,7 +365,7 @@ public sealed partial class MainWindow : Window
             var view=new InlineCarouselView {
                 Role=role,Card=card,Surface=bg,Title=titleBlock,SinglePanel=singlePanel,CarouselPanel=carouselPanel,
                 StackName=stackName,StackStatus=stackStatus,StackSize=stackSize,StackDate=stackDate,
-                Rows=rows,Scroll=scroll,AddImage=addBtn,SelectFolder=folderBtn,RemoveImage=removeBtn,SetActive=activeBtn,Checkbox=cb,
+                Rows=rows,Scroll=scroll,AddImage=addBtn,SelectFolder=folderBtn,RemoveImage=removeBtn,SetActive=activeBtn,CropImage=cropListBtn,Checkbox=cb,AudioCheckbox=audioCb,
                 Clip=clip,SingleSlide=singleSlide,CarouselSlide=carouselSlide,
                 CurrentHeight=height,TargetHeight=height,CurrentMix=initialChecked?1:0,TargetMix=initialChecked?1:0
             };
@@ -368,7 +377,7 @@ public sealed partial class MainWindow : Window
             }),true);
             carousels[role]=view;
         }
-        cards[role]=new(card,bg,photo,path,name,size,date,browse,status); Place(wallpaperContent,card,17,def?top:0);
+        cards[role]=new(card,bg,photo,path,name,size,date,browse,crop,status); Place(wallpaperContent,card,17,def?top:0);
     }
     private WallpaperImage ActiveImageFor(WallpaperRole role)
     {
@@ -391,12 +400,18 @@ public sealed partial class MainWindow : Window
         {
             var image=PreviewImageFor(role);
             bool changed=carousels.TryGetValue(role,out var cview) && cview.LastPreviewId!=image.Id;
-            if(cview!=null) cview.LastPreviewId=image.Id;
+            if(cview!=null)
+            {
+                cview.LastPreviewId=image.Id;
+                SetCheckVisual(cview.AudioCheckbox,role==WallpaperRole.Default?document.DefaultAudioAllowed:document.LocationAudioAllowed);
+            }
             SetPhoto(view.Preview,image,changed && !verification && !capture);
             view.Path.Text=image.DisplayPath; ToolTipService.SetToolTip(view.Path,image.DisplayPath);
             view.Name.Text=role==WallpaperRole.Default?"File name: "+image.Name:"File name:\n"+image.Name; view.Name.TextWrapping=TextWrapping.Wrap;
             view.Size.Text="Size: "+image.SizeText; view.Date.Text="Date modified: "+image.ModifiedText;
-            view.Browse.IsEnabled=role switch { WallpaperRole.LockScreen=>!document.MatchDefault,WallpaperRole.Location=>!document.CarouselEnabled,WallpaperRole.Default=>!document.DefaultCarouselEnabled,_=>true };
+            bool browseEnabled=role switch { WallpaperRole.LockScreen=>!document.MatchDefault,WallpaperRole.Location=>!document.CarouselEnabled,WallpaperRole.Default=>!document.DefaultCarouselEnabled,_=>true };
+            view.Browse.IsEnabled=browseEnabled;
+            view.Crop.IsEnabled=browseEnabled && File.Exists(image.DisplayPath) && !WallpaperMedia.IsVideo(image.DisplayPath);
         }
         SetCheckVisual(matchCheckbox,document.MatchDefault);
         SetCheckVisual(matchHomeCheckbox,document.MatchHomeScreen);
@@ -416,7 +431,12 @@ public sealed partial class MainWindow : Window
             view.StackDate.Text="Date modified: "+previewImage.ModifiedText;
             foreach(var (id,surf) in view.RowSurfaces)
                 surf.Background=Brush(id==selectedId?"#DFDFF1":Paper);
-            bool selected=document.SelectedFor(role)!=null;
+            var selItem=document.SelectedFor(role);
+            bool selected=selItem!=null;
+            bool canCrop=selItem!=null && File.Exists(selItem.DisplayPath) && !WallpaperMedia.IsVideo(selItem.DisplayPath);
+            view.CropImage.IsEnabled=canCrop;
+            ((TextBlock)view.CropImage.Content).Foreground=Brush(canCrop?Active:"#49454F");
+            view.CropImage.Opacity=1;
             view.RemoveImage.IsEnabled=selected;view.SetActive.IsEnabled=selected&&!settingActive;
             ((TextBlock)view.RemoveImage.Content).Foreground=Brush(selected?Inactive:"#49454F");
             ((TextBlock)view.SetActive.Content).Foreground=Brush(selected?Active:"#49454F");
@@ -446,6 +466,8 @@ public sealed partial class MainWindow : Window
                 bool active=backendLoaded?string.Equals(item.DisplayPath,actualWallpaper,StringComparison.OrdinalIgnoreCase):item.Id==activeImage.Id;
                 Text(row,"Status:",140,57); Text(row,active?"Active":"Not Active",190,57,14,active?Active:Inactive);
                 Text(row,"Date modified: "+item.ModifiedText,372,11); Text(row,"Size: "+item.SizeText,372,57);
+                if(WallpaperMedia.IsVideo(item.DisplayPath))
+                    Place(row,new FontIcon { Glyph="\uE767",FontFamily=new FontFamily("Segoe Fluent Icons"),FontSize=14,Foreground=Brush("#000000") },474,59);
                 var hit=new Button { Width=624,Height=87,Padding=new Thickness(0),BorderThickness=new Thickness(0),Background=new SolidColorBrush(Colors.Transparent),Template=ButtonTemplate(),Content=row,UseSystemFocusVisuals=true };
                 AutomationProperties.SetName(hit,"Select "+item.Name); hit.Click+=(_,_)=>SelectCarouselImage(role,item.Id);
                 AttachPressAnimation(hit,0.985);
@@ -466,7 +488,7 @@ public sealed partial class MainWindow : Window
             if(current is Button btn)
             {
                 foreach(var view in carousels.Values)
-                    if(btn==view.AddImage || btn==view.SelectFolder || btn==view.RemoveImage || btn==view.SetActive || VisualTreeHelper.GetParent(btn) is Canvas c && view.RowViews.Values.Any(v=>v.Row==c))
+                    if(btn==view.AddImage || btn==view.SelectFolder || btn==view.RemoveImage || btn==view.SetActive || btn==view.CropImage || VisualTreeHelper.GetParent(btn) is Canvas c && view.RowViews.Values.Any(v=>v.Row==c))
                         return true;
             }
         }
@@ -529,7 +551,7 @@ public sealed partial class MainWindow : Window
             double h=on?353:271;
             locCarousel.TargetHeight=h;
             locCarousel.TargetMix=on?1:0;
-            locCarousel.Title.Text=on?"Location Based Wallpaper Carousel":"Location Based Wallpaper";
+            locCarousel.Title.Text=on?"Location Based Carousel":"Location Based Wallpaper";
             locCarousel.SinglePanel.Visibility=Visibility.Visible;
             locCarousel.CarouselPanel.Visibility=Visibility.Visible;
             locCarousel.SinglePanel.IsHitTestVisible=!on;

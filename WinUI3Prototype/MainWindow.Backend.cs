@@ -85,11 +85,13 @@ public sealed partial class MainWindow
             foreach(string path in backend.AwayWallpapers) document.AddImage(LoadConfiguredImage(path),WallpaperRole.Default);
             if(document.DefaultCarouselImages.Count==0 && !string.IsNullOrWhiteSpace(defaultPath)) document.AddImage(document.DefaultImage,WallpaperRole.Default);
             document.DefaultCarouselEnabled=backend.AwayCarouselEnabled;
+            document.DefaultAudioAllowed=backend.AwayAudioAllowed;
             document.IndependentLockImage=LoadConfiguredImage(string.IsNullOrWhiteSpace(backend.LockScreenWallpaper)?backend.AwayWallpaper:backend.LockScreenWallpaper);
             document.LocationImage=LoadConfiguredImage(backend.SelectedHomeWallpaper);
             document.CarouselImages.Clear();
             foreach(string path in backend.HomeWallpapers) document.AddImage(LoadConfiguredImage(path),WallpaperRole.Location);
             document.MatchDefault=backend.MatchDefaultWallpaper; document.MatchHomeScreen=backend.MatchHomeScreen; document.CarouselEnabled=backend.CarouselEnabled;
+            document.LocationAudioAllowed=backend.HomeAudioAllowed;
             document.RotationMinutes=Math.Clamp(backend.CarouselIntervalMinutes,1,30);
             document.RangeMeters=backend.RadiusMeters>0?Math.Clamp((int)Math.Round(backend.RadiusMeters),50,5000):150;
             if(!firstRun && !File.Exists(locationStore.FilePath) && !locationsReadFailed)
@@ -147,13 +149,14 @@ public sealed partial class MainWindow
         next.AwayWallpaper=File.Exists(document.DefaultImage.DisplayPath)?document.DefaultImage.DisplayPath:(next.AwayWallpapers.FirstOrDefault()??Require(document.DefaultImage));
         next.SelectedAwayWallpaper=next.AwayWallpaper;
         next.AwayCarouselEnabled=document.DefaultCarouselEnabled;
+        next.AwayAudioAllowed=document.DefaultAudioAllowed;
         next.LockScreenWallpaper=document.MatchDefault?document.IndependentLockImage.DisplayPath:Require(document.IndependentLockImage);
         next.MatchDefaultWallpaper=document.MatchDefault;
         next.MatchHomeScreen=document.MatchHomeScreen;next.RadiusMeters=document.RangeMeters;
         next.HomeWallpapers=document.CarouselImages.Select(Require).ToList();
         if(document.CarouselEnabled && next.HomeWallpapers.Count==0)throw new InvalidOperationException("Add at least one image or video to the location carousel.");
         next.SelectedHomeWallpaper=File.Exists(document.LocationImage.DisplayPath)?document.LocationImage.DisplayPath:(next.HomeWallpapers.FirstOrDefault()??Require(document.LocationImage));
-        next.CarouselEnabled=document.CarouselEnabled;next.CarouselIntervalMinutes=document.RotationMinutes;
+        next.CarouselEnabled=document.CarouselEnabled;next.HomeAudioAllowed=document.LocationAudioAllowed;next.CarouselIntervalMinutes=document.RotationMinutes;
         if(!verification && !capture && File.Exists(SettingsPath))
         {
             var disk=BackendSettings.Load(SettingsPath);

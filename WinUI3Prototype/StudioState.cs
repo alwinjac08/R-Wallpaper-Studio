@@ -17,6 +17,8 @@ public sealed class StudioState
     public bool MatchHomeScreen { get; set; }
     public bool DefaultCarouselEnabled { get; set; }
     public bool CarouselEnabled { get; set; }
+    public bool DefaultAudioAllowed { get; set; } = true;
+    public bool LocationAudioAllowed { get; set; } = true;
     public bool AnyCarouselEnabled => DefaultCarouselEnabled || CarouselEnabled;
     public int RotationMinutes { get; set; }=15;
     public int RangeMeters { get; set; }=150;
@@ -70,6 +72,23 @@ public sealed class StudioState
     {
         var list = CarouselFor(role);
         if(!list.Any(i=>i.Id==image.Id)) list.Add(image);
+    }
+    public void ReplaceImage(WallpaperImage oldItem, WallpaperImage newItem, WallpaperRole role)
+    {
+        var list = CarouselFor(role);
+        int idx = list.FindIndex(i => i.Id == oldItem.Id);
+        if(idx >= 0) list[idx] = newItem;
+        else AddImage(newItem, role);
+        if(role == WallpaperRole.Default)
+        {
+            if(DefaultImage.Id == oldItem.Id) DefaultImage = newItem;
+            if(SelectedDefaultImageId == oldItem.Id) SelectedDefaultImageId = newItem.Id;
+        }
+        else if(role == WallpaperRole.Location)
+        {
+            if(LocationImage.Id == oldItem.Id) LocationImage = newItem;
+            if(SelectedImageId == oldItem.Id) SelectedImageId = newItem.Id;
+        }
     }
 
     public void SelectImage(string id, WallpaperRole role = WallpaperRole.Location)

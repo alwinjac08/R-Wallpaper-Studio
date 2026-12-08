@@ -78,10 +78,16 @@ class BackendTransitionChecks
             Check((string)output["desktop"]==normal&&(string)output["lockScreen"]==locked&&!(bool)output["audioEnabled"],"Shutdown preserves the independent lock image and mutes audio");
 
             Set("sessionEnding",false);Set("privacyMode",false);
-            config.AudioEnabled=true;config.AwayCarouselEnabled=true;config.AwayWallpapers=new List<string>{normal,one};config.SelectedAwayWallpaper=one;config.Save(configPath);
+            config.AudioEnabled=true;config.AwayCarouselEnabled=true;config.AwayAudioAllowed=true;config.HomeAudioAllowed=false;config.AwayWallpapers=new List<string>{normal,one};config.SelectedAwayWallpaper=one;config.Save(configPath);
             File.WriteAllText(position,json.Serialize(new {available=true,accuracy=20,latitude=20.03,longitude=30,timestamp=now+2,providerId=process.Id}));
             Program.CheckLocationAndSetWallpaper();output=Output(dir);
             Check((string)output["desktop"]==one&&(bool)output["audioEnabled"]&&timer.Enabled,"Default carousel starts on high-priority SelectedAwayWallpaper with saved audio preference and starts rotation");
+
+            File.WriteAllText(position,json.Serialize(new {available=true,accuracy=20,latitude=20,longitude=30,timestamp=now+3,providerId=process.Id}));
+            Program.CheckLocationAndSetWallpaper();
+            Program.ToggleAudio();
+            output=Output(dir);
+            Check(!(bool)output["audioEnabled"],"Audio cannot be enabled via shortcut when Audio Enabled is disabled for that mode");
         }
     }
 }
